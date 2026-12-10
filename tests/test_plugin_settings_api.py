@@ -375,13 +375,22 @@ def test_native_config_save_recovery_matches_sdk_capabilities(tmp_path, monkeypa
 
         monkeypatch.setattr(AstrBotConfig, "save_config", truncate_then_fail_again)
         original_replace = settings_module.os.replace
+        error_logs = []
+        monkeypatch.setattr(settings_module.logger, "error", error_logs.append)
 
         def fail_restore(_source, _destination):
-            raise OSError("simulated restore failure")
+            raise PermissionError("simulated restore failure")
 
         monkeypatch.setattr(settings_module.os, "replace", fail_restore)
         with pytest.raises(RuntimeError, match="原文件恢复失败"):
             save_settings(target, {"pixiv_source": {"pixiv_refresh_token": ""}})
+        assert len(error_logs) == 1
+        assert "save_error_type=OSError" in error_logs[0]
+        assert "error_type=PermissionError" in error_logs[0]
+        assert "recovery_path=" in error_logs[0]
+        assert "legacy-secret" not in error_logs[0]
+        assert "group-secret" not in error_logs[0]
+        assert "simulated" not in error_logs[0]
         backups = list(tmp_path.glob(".*.rollback-*.bak"))
         assert len(backups) == 1 and backups[0].read_bytes() == initial_bytes
         monkeypatch.setattr(settings_module.os, "replace", original_replace)

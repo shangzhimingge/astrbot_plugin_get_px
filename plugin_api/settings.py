@@ -303,7 +303,7 @@ def save_settings(plugin: Any, patch: Any) -> dict[str, dict[str, Any]]:
             group.update(values)
         # 同步短临界区：不跨 await、不自动重载，失败整体回滚。
         config.save_config()
-    except Exception:
+    except Exception as save_error:
         for group_key, original in originals.items():
             group, had_group, root_had_group, root_group_value, old_values = original
             for key, (present, original_value, old_value) in old_values.items():
@@ -347,6 +347,7 @@ def save_settings(plugin: Any, patch: Any) -> dict[str, dict[str, Any]]:
             except OSError as restore_error:
                 logger.error(
                     f"{LOG_PREFIX} 旧版配置文件恢复失败: "
+                    f"save_error_type={type(save_error).__name__} "
                     f"error_type={type(restore_error).__name__} "
                     f"recovery_path={backup or destination}"
                 )
