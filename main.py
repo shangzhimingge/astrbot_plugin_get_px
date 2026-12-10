@@ -41,6 +41,7 @@ from astrbot.api.star import Context, Star
 from astrbot.core.star.filter.command import GreedyStr
 from astrbot.core.star.star_tools import StarTools
 from .checkin import CheckinStore, UnversionedCheckinDatabaseError
+from .checkin.rules import CheckinRewardSettings, normalize_reward_settings
 from .group_safety import SessionSafetyService
 from .tools.service import ImageToolService
 from .checkin.application import CheckinApplicationMixin
@@ -771,6 +772,32 @@ class GetPxPlugin(
         except (TypeError, ValueError):
             return default
         return val if lo <= val <= hi else default
+
+    def _checkin_reward_settings(self) -> CheckinRewardSettings:
+        defaults = CheckinRewardSettings()
+        raw = {
+            field: self._cfg_get(key, getattr(defaults, field))
+            for key, field in (
+                ("checkin_affection_bonus_enabled", "affection_bonus_enabled"),
+                ("checkin_affection_bonus_step_percent", "affection_bonus_step_percent"),
+                ("checkin_coin_min", "coin_min"),
+                ("checkin_coin_max", "coin_max"),
+                ("checkin_streak_step_days", "streak_step_days"),
+                ("checkin_streak_coin_bonus", "streak_coin_bonus"),
+                ("checkin_streak_coin_bonus_max", "streak_coin_bonus_max"),
+                ("checkin_streak_affection_bonus", "streak_affection_bonus"),
+                ("checkin_streak_affection_bonus_max", "streak_affection_bonus_max"),
+            )
+        }
+        settings, issues = normalize_reward_settings(raw)
+        warning_key = tuple(issues)
+        if issues and getattr(self, "_last_reward_settings_warning", None) != warning_key:
+            logger.warning(
+                f"{LOG_PREFIX} 签到奖励配置无效，已逐项使用默认值: "
+                + ",".join(issue.replace(":", "=", 1) for issue in issues)
+            )
+        self._last_reward_settings_warning = warning_key
+        return settings
 
     def _cfg_bool(self, key: str, default: bool) -> bool:
         val = self._cfg_get(key, default)

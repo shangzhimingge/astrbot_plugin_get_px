@@ -562,3 +562,75 @@ async def test_settings_update_rejects_step_mismatch_without_mutating():
     )
     assert accepted.status_code == 200
     assert target.config["pixiv_source"]["p_coin_cost"] == 25
+
+
+def test_reward_coin_range_invariant_merges_partial_patches_before_mutation():
+    target = plugin(
+        Config(
+            checkin_basic={
+                "checkin_coin_min": 50,
+                "checkin_coin_max": 100,
+                "checkin_enabled": True,
+            }
+        )
+    )
+    before = deepcopy(target.config)
+    with pytest.raises(ValueError, match="下限不能大于上限"):
+        save_settings(
+            target,
+            {"checkin_basic": {"checkin_coin_min": 101, "checkin_enabled": False}},
+        )
+    assert target.config == before
+    assert target.config.saves == 0
+
+    save_settings(target, {"checkin_basic": {"checkin_coin_max": 200}})
+    save_settings(target, {"checkin_basic": {"checkin_coin_min": 100}})
+    assert target.config["checkin_basic"]["checkin_coin_max"] == 200
+    assert target.config["checkin_basic"]["checkin_coin_min"] == 100
+
+    save_settings(
+        target,
+        {"checkin_basic": {"checkin_coin_min": 0, "checkin_coin_max": 0}},
+    )
+    assert target.config["checkin_basic"]["checkin_coin_min"] == 0
+    assert target.config["checkin_basic"]["checkin_coin_max"] == 0
+
+
+def test_bad_native_coin_partner_blocks_only_coin_edit_and_is_repairable():
+    reversed_pair = plugin(
+        Config(checkin_basic={"checkin_coin_min": 150, "checkin_coin_max": 100})
+    )
+    save_settings(reversed_pair, {"checkin_basic": {"checkin_enabled": False}})
+    assert reversed_pair.config.saves == 1
+    # An unrelated edit is allowed; a min-only edit repairs this reversed pair.
+    save_settings(reversed_pair, {"checkin_basic": {"checkin_coin_min": 50}})
+    assert reversed_pair.config.saves == 2
+
+    bad = plugin(Config(checkin_basic={"checkin_coin_min": "bad", "checkin_coin_max": 100}))
+    save_settings(bad, {"checkin_basic": {"checkin_enabled": False}})
+    assert bad.config.saves == 1
+    with pytest.raises(ValueError):
+        save_settings(bad, {"checkin_basic": {"checkin_coin_max": 150}})
+    assert bad.config.saves == 1
+    save_settings(
+        bad,
+        {"checkin_basic": {"checkin_coin_min": 50, "checkin_coin_max": 50}},
+    )
+    assert bad.config.saves == 2
+
+
+def test_new_reward_controls_validate_bounds_steps_and_huge_numbers():
+    target = plugin(Config())
+    with pytest.raises(ValueError):
+        save_settings(target, {"checkin_basic": {"checkin_streak_step_days": 0}})
+    with pytest.raises(ValueError):
+        save_settings(
+            target,
+            {"checkin_basic": {"checkin_streak_affection_bonus": 0.001}},
+        )
+    with pytest.raises(ValueError):
+        save_settings(
+            target,
+            {"checkin_basic": {"checkin_streak_affection_bonus": 10**5000}},
+        )
+    assert target.config.saves == 0

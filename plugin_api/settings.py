@@ -176,11 +176,12 @@ def _validate_value(
     elif kind == "int":
         valid = isinstance(value, int) and not isinstance(value, bool)
     elif kind == "float":
-        valid = (
-            isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and math.isfinite(value)
-        )
+        valid = isinstance(value, (int, float)) and not isinstance(value, bool)
+        if valid:
+            try:
+                valid = math.isfinite(value)
+            except OverflowError:
+                valid = False
     elif kind in {"string", "text"}:
         valid = isinstance(value, str)
     elif kind == "list":
@@ -243,6 +244,20 @@ def save_settings(plugin: Any, patch: Any) -> dict[str, dict[str, Any]]:
             validated.setdefault(group_key, {})[key] = _validate_value(
                 key, value, spec, allowed_extra
             )
+
+    coin_patch = validated.get("checkin_basic", {})
+    coin_bound_keys = {"checkin_coin_min", "checkin_coin_max"}
+    if coin_bound_keys.intersection(coin_patch):
+        coin_specs = groups["checkin_basic"]["items"]
+        effective: dict[str, int] = {}
+        for key in ("checkin_coin_min", "checkin_coin_max"):
+            spec = coin_specs[key]
+            value = coin_patch.get(
+                key, plugin._cfg_get(key, spec.get("default"))
+            )
+            effective[key] = _validate_value(key, value, spec)
+        if effective["checkin_coin_min"] > effective["checkin_coin_max"]:
+            raise ValueError("签到基础金币下限不能大于上限；请同时修正范围")
     config = getattr(plugin, "config", None)
     if config is None or not hasattr(config, "save_config"):
         raise RuntimeError("配置保存服务不可用")
