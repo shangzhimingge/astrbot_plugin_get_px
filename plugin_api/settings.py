@@ -5,7 +5,10 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 import math
+import os
 from pathlib import Path
+import stat
+import tempfile
 from typing import Any, Sequence
 
 from astrbot.api import logger
@@ -267,7 +270,18 @@ def save_settings(plugin: Any, patch: Any) -> dict[str, dict[str, Any]]:
     originals: dict[
         str, tuple[Any, bool, bool, Any, dict[str, tuple[bool, Any, Any]]]
     ] = {}
+    legacy_token_present = False
+    legacy_token_value: Any = None
+    token_was_submitted = bool(
+        "pixiv_source" in validated
+        and "pixiv_refresh_token" in validated["pixiv_source"]
+    )
+    legacy_backup = _legacy_config_backup(config)
     try:
+        if token_was_submitted:
+            legacy_token_present = "pixiv_refresh_token" in config
+            legacy_token_value = config.get("pixiv_refresh_token")
+            config.pop("pixiv_refresh_token", None)
         for group_key, values in validated.items():
             group = config.get(group_key)
             had_group = isinstance(group, dict)
@@ -310,10 +324,94 @@ def save_settings(plugin: Any, patch: Any) -> dict[str, dict[str, Any]]:
                 config.pop(group_key, None)
             if had_group:
                 config[group_key] = group
+        if token_was_submitted:
+            if legacy_token_present:
+                config["pixiv_refresh_token"] = legacy_token_value
+            else:
+                config.pop("pixiv_refresh_token", None)
+        if legacy_backup is not None:
+            backup, destination, original_existed, original_mode = legacy_backup
+            try:
+                if original_existed:
+                    assert backup is not None
+                    os.replace(backup, destination)
+                    try:
+                        os.chmod(destination, original_mode)
+                    except OSError:
+                        logger.warning(
+                            f"{LOG_PREFIX} 旧版配置恢复后权限还原失败: "
+                            f"error_type=OSError"
+                        )
+                else:
+                    destination.unlink(missing_ok=True)
+            except OSError as restore_error:
+                logger.error(
+                    f"{LOG_PREFIX} 旧版配置文件恢复失败: "
+                    f"error_type={type(restore_error).__name__} "
+                    f"recovery_path={backup or destination}"
+                )
+                raise RuntimeError(
+                    "配置保存失败且原文件恢复失败；原配置备份已保留"
+                ) from restore_error
         raise
+    else:
+        if legacy_backup is not None:
+            try:
+                backup = legacy_backup[0]
+                if backup is not None:
+                    backup.unlink()
+            except OSError:
+                logger.warning(f"{LOG_PREFIX} 旧版配置回滚备份清理失败: cleanup=deferred")
     logger.info(
         f"{LOG_PREFIX} 管理页设置已保存: "
         f"groups={','.join(sorted(validated)) or 'none'} "
         f"fields={sum(len(values) for values in validated.values())}"
     )
     return validated
+
+
+def _legacy_config_backup(
+    config: Any,
+) -> tuple[Path | None, Path, bool, int] | None:
+    """Back up only old native AstrBotConfig implementations that truncate in place."""
+    try:
+        from astrbot.core.config.astrbot_config import AstrBotConfig
+    except ImportError:
+        return None
+    if not isinstance(config, AstrBotConfig):
+        return None
+    atomic_capabilities = (
+        callable(getattr(config, "_prepare_config_snapshot", None))
+        and callable(getattr(config, "_write_config_snapshot", None))
+    )
+    if atomic_capabilities:
+        return None
+    config_path = getattr(config, "config_path", None)
+    if not isinstance(config_path, (str, os.PathLike)):
+        return None
+    source = Path(config_path).expanduser().resolve()
+    if not source.exists():
+        return None, source, False, 0
+    if not source.is_file():
+        raise OSError("旧版 AstrBot 配置目标不是普通文件")
+    original = source.read_bytes()
+    original_mode = stat.S_IMODE(source.stat().st_mode)
+    fd, backup_name = tempfile.mkstemp(
+        prefix=f".{source.name}.rollback-", suffix=".bak", dir=source.parent
+    )
+    backup = Path(backup_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(original)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except Exception:
+        try:
+            backup.unlink(missing_ok=True)
+        except OSError as cleanup_error:
+            logger.warning(
+                f"{LOG_PREFIX} 旧版配置备份临时文件清理失败: "
+                f"error_type={type(cleanup_error).__name__} backup_path={backup}"
+            )
+        raise
+    return backup, source, True, original_mode
